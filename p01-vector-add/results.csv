@@ -1,0 +1,3 @@
+gpu,version,shape,time_ms,gbps_or_tflops,pct_peak
+NVIDIA GeForce GTX 1650,torch,n=67108864,4.5536,176.85,92.1
+NVIDIA GeForce GTX 1650,v0,n=67108864,4.5420,177.30,92.3

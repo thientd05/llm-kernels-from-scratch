@@ -1,0 +1,40 @@
+# --- Riêng tư: Claude và theo dõi tiến độ ---
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+PROGRESS.md
+REVIEW_QUEUE.md
+rewrite/
+
+# --- Build ---
+build/
+*.o
+*.so
+*.a
+*.cubin
+*.fatbin
+*.ptx
+*.hsaco
+a.out
+
+# --- Profile thô (chỉ commit ảnh / đoạn trích trong README) ---
+*.ncu-rep
+*.nsys-rep
+*.qdrep
+*.sqlite
+rocprof*/
+workloads/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv
+venv/
+.ipynb_checkpoints/
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+
+QA.md
