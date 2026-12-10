@@ -4,8 +4,10 @@
     .venv/bin/python p01-vector-add/run.py -v v0 v1         # chỉ v0, v1
     .venv/bin/python p01-vector-add/run.py --no-save       # không ghi results.csv
     VERBOSE=1 .venv/bin/python p01-vector-add/run.py       # xem -Xptxas -v
+    .venv/bin/python p01-vector-add/run.py -v v2 --src rewrite/<ngày>_p01_v2.cu   # chấm bài viết lại
 """
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -16,12 +18,12 @@ sys.path.insert(0, str(HERE.parent / "common"))
 from bench import (append_result, bench, check, gbps, gpu_name, gpu_peak,  # noqa: E402
                    load_cuda, measured_copy_bw)
 
-DECLS = [
-    "torch::Tensor vec_add_v0(torch::Tensor a, torch::Tensor b)",
-    "torch::Tensor vec_add_v1(torch::Tensor a, torch::Tensor b)",
-    "torch::Tensor vec_add_v2(torch::Tensor a, torch::Tensor b)",
-    "torch::Tensor copy_strided(torch::Tensor in, int64_t stride)",
-]
+DECLS = {
+    "v0": "torch::Tensor vec_add_v0(torch::Tensor a, torch::Tensor b)",
+    "v1": "torch::Tensor vec_add_v1(torch::Tensor a, torch::Tensor b)",
+    "v2": "torch::Tensor vec_add_v2(torch::Tensor a, torch::Tensor b)",
+    "strided": "torch::Tensor copy_strided(torch::Tensor in, int64_t stride)",
+}
 ADD_VERSIONS = ["v0", "v1", "v2"]
 # 1 phần tử, ít hơn 1 block, không chia hết cho 4 (đuôi của float4), số nguyên tố lớn
 TEST_SIZES = [1, 7, 1000, 4097, (1 << 20) + 3, 1_000_003]
@@ -51,9 +53,18 @@ def main():
                     choices=ADD_VERSIONS + ["strided"])
     ap.add_argument("-n", type=int, default=1 << 26, help="số phần tử khi benchmark (mặc định 2^26)")
     ap.add_argument("--no-save", action="store_true")
+    ap.add_argument("--src", type=Path, help="file .cu khác kernel.cu (bài viết lại); chỉ khai báo các "
+                    "phiên bản chọn bằng -v, không ghi results.csv")
     args = ap.parse_args()
 
-    mod = load_cuda("p01_vector_add", HERE / "kernel.cu", DECLS)
+    if args.src:
+        # File viết lại chỉ chứa một phần (ví dụ vec_add_v2) nên chỉ khai báo đúng các hàm được chọn.
+        args.no_save = True
+        name = "p01_" + re.sub(r"\W", "_", args.src.stem)
+        mod = load_cuda(name, args.src, [DECLS[v] for v in args.versions])
+        print(f"Chấm bài viết lại: {args.src} (không ghi results.csv)")
+    else:
+        mod = load_cuda("p01_vector_add", HERE / "kernel.cu", list(DECLS.values()))
     peak = gpu_peak()
     copy_bw = measured_copy_bw()
     n = args.n

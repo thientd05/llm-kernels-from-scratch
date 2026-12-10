@@ -144,7 +144,12 @@ torch::Tensor vec_add_v2(torch::Tensor a, torch::Tensor b) {
 // cách nhau stride * 4 byte. Mỗi phần tử vẫn được đọc đúng một lần (src là một hoán vị).
 __global__ void copy_strided_kernel(const float* __restrict__ in, float* __restrict__ out,
                                     int n, int stride) {
-    // TODO(strided)
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        int m = n / stride;                  // số phần tử mỗi "cột" khi xếp in thành m hàng × stride cột
+        int src = (i % m) * stride + i / m;  // thread i đọc hàng (i % m), cột (i / m)
+        out[i] = in[src];                    // ghi liền nhau (coalesced), đọc cách nhau stride phần tử
+    }
 }
 
 torch::Tensor copy_strided(torch::Tensor in, int64_t stride) {
@@ -154,8 +159,9 @@ torch::Tensor copy_strided(torch::Tensor in, int64_t stride) {
     int n = in.numel();
     if (n == 0) return out;
 
-    int threads = 0;  // TODO(strided)
-    int blocks = 0;   // TODO(strided)
+    // Cấu hình như v0 (mỗi thread một phần tử) để chỉ có stride là thay đổi giữa các lần đo.
+    int threads = 256;
+    int blocks = (n + threads - 1) / threads;
 
     check_launch_config(blocks, threads, "copy_strided");
     copy_strided_kernel<<<blocks, threads>>>(in.data_ptr<float>(), out.data_ptr<float>(), n,
