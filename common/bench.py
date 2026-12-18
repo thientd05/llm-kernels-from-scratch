@@ -1,6 +1,6 @@
-"""Tiện ích dùng chung: biên dịch kernel, kiểm tra đúng/sai, đo thời gian, ghi results.csv.
+"""Shared utilities: compile kernels, check correctness, time them, write results.csv.
 
-Dùng trong run.py của mỗi project:
+Used by the run.py of every part:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
     from bench import load_cuda, check, bench, gbps, gpu_peak, append_result
 """
@@ -15,18 +15,18 @@ import torch
 
 COMMON_DIR = Path(__file__).resolve().parent
 
-# ---------------------------------------------------------------- peak GPU
+# ---------------------------------------------------------------- GPU peaks
 
 
 @dataclass
 class Peak:
     name: str
-    bw_gbps: float        # băng thông bộ nhớ lý thuyết
-    fp32_tflops: float    # FP32 không dùng tensor core
-    fp16_tc_tflops: float  # FP16 tensor/matrix core, cộng dồn FP32, dense (0 = không có)
+    bw_gbps: float        # theoretical memory bandwidth
+    fp32_tflops: float    # FP32 without tensor cores
+    fp16_tc_tflops: float  # FP16 tensor/matrix core, FP32 accumulate, dense (0 = none)
 
 
-# Khớp theo chuỗi con của tên GPU. Số liệu lấy từ thông số hãng (boost clock).
+# Matched by substring of the GPU name. Values from vendor specifications (boost clock).
 PEAKS = [
     # GDDR6 12 Gbps × bus 128 bit; 14 SM × 64 FP32 × 2 × 1.785 GHz
     Peak("GTX 1650", 192.0, 3.2, 0.0),
@@ -45,23 +45,23 @@ def gpu_peak() -> Peak:
     for p in PEAKS:
         if p.name in name:
             return p
-    raise KeyError(f"Chưa có peak cho GPU '{name}', thêm vào PEAKS trong common/bench.py")
+    raise KeyError(f"No peak entry for GPU '{name}'; add one to PEAKS in common/bench.py")
 
 
-# ---------------------------------------------------------------- biên dịch
+# ---------------------------------------------------------------- compilation
 
 
 def load_cuda(name: str, src_path, decls: list[str], extra_cuda_cflags=()):
-    """Biên dịch kernel.cu bằng load_inline.
+    """Compile kernel.cu with load_inline.
 
-    decls: khai báo C++ của các hàm host cần gọi từ Python, ví dụ
+    decls: C++ declarations of the host functions to expose to Python, e.g.
         "torch::Tensor vec_add_v0(torch::Tensor a, torch::Tensor b)".
-    Đặt VERBOSE=1 để xem log nvcc và -Xptxas -v (thanh ghi, spill, shared memory).
+    Set VERBOSE=1 to see the nvcc log and -Xptxas -v (registers, spills, shared memory).
     """
     from torch.utils.cpp_extension import load_inline
 
     major, minor = torch.cuda.get_device_capability()
-    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")  # -arch=sm_75 trên GTX 1650
+    os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")  # -arch=sm_75 on a GTX 1650
     verbose = bool(os.environ.get("VERBOSE"))
     flags = ["-O3", "-lineinfo", *extra_cuda_cflags]
     if verbose:
@@ -78,7 +78,7 @@ def load_cuda(name: str, src_path, decls: list[str], extra_cuda_cflags=()):
     )
 
 
-# ---------------------------------------------------------------- đúng/sai
+# ---------------------------------------------------------------- correctness
 
 TOL = {
     torch.float32: dict(rtol=1e-4, atol=1e-5),
@@ -88,7 +88,7 @@ TOL = {
 
 
 def check(out: torch.Tensor, ref: torch.Tensor, **tol) -> tuple[bool, float]:
-    """So out với ref theo dung sai chuẩn của dtype. Trả về (đúng?, sai số tuyệt đối lớn nhất)."""
+    """Compare out with ref using the dtype's standard tolerance. Returns (ok, max absolute error)."""
     tol = {**TOL.get(ref.dtype, {}), **tol}
     if out.shape != ref.shape:
         return False, float("inf")
@@ -96,11 +96,11 @@ def check(out: torch.Tensor, ref: torch.Tensor, **tol) -> tuple[bool, float]:
     return torch.allclose(out, ref, **tol), max_err
 
 
-# ---------------------------------------------------------------- đo
+# ---------------------------------------------------------------- timing
 
 
 def bench(fn, warmup: int = 10, iters: int = 100) -> float:
-    """Chạy fn() warmup lần, rồi đo iters lần bằng CUDA event. Trả về trung vị (ms)."""
+    """Run fn() `warmup` times, then time it `iters` times with CUDA events. Returns the median (ms)."""
     for _ in range(warmup):
         fn()
     torch.cuda.synchronize()
@@ -123,7 +123,7 @@ def tflops(flops: float, ms: float) -> float:
 
 
 def measured_copy_bw(nbytes: int = 256 << 20) -> float:
-    """Băng thông copy thực tế (GB/s) đo bằng cudaMemcpy device→device: mốc 'thực tế đạt được'."""
+    """Achievable copy bandwidth (GB/s), measured with a device-to-device cudaMemcpy: the practical ceiling."""
     src = torch.empty(nbytes, dtype=torch.uint8, device="cuda")
     dst = torch.empty_like(src)
     ms = bench(lambda: dst.copy_(src))
@@ -136,7 +136,7 @@ FIELDS = ["gpu", "version", "shape", "time_ms", "gbps_or_tflops", "pct_peak"]
 
 
 def append_result(csv_path, version: str, shape: str, time_ms: float, perf: float, pct_peak: float):
-    """Ghi một dòng; nếu đã có dòng cùng (gpu, version, shape) thì thay thế."""
+    """Append one row; a row with the same (gpu, version, shape) is replaced."""
     csv_path = Path(csv_path)
     row = dict(gpu=gpu_name(), version=version, shape=shape, time_ms=f"{time_ms:.4f}",
                gbps_or_tflops=f"{perf:.2f}", pct_peak=f"{pct_peak:.1f}")

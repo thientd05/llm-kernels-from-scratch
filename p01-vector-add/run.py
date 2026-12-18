@@ -1,10 +1,10 @@
-"""P01 — test đúng/sai + benchmark vector add và copy theo bước nhảy.
+"""P01 — correctness test + benchmark for vector add and strided copy.
 
-    .venv/bin/python p01-vector-add/run.py                 # mọi phiên bản
-    .venv/bin/python p01-vector-add/run.py -v v0 v1         # chỉ v0, v1
-    .venv/bin/python p01-vector-add/run.py --no-save       # không ghi results.csv
-    VERBOSE=1 .venv/bin/python p01-vector-add/run.py       # xem -Xptxas -v
-    .venv/bin/python p01-vector-add/run.py -v v2 --src rewrite/<ngày>_p01_v2.cu   # chấm bài viết lại
+    .venv/bin/python p01-vector-add/run.py                 # every version
+    .venv/bin/python p01-vector-add/run.py -v v0 v1         # only v0, v1
+    .venv/bin/python p01-vector-add/run.py --no-save       # do not write results.csv
+    VERBOSE=1 .venv/bin/python p01-vector-add/run.py       # show -Xptxas -v
+    .venv/bin/python p01-vector-add/run.py -v v2 --src rewrite/<date>_p01_v2.cu   # test a from-memory rewrite
 """
 import argparse
 import re
@@ -25,7 +25,7 @@ DECLS = {
     "strided": "torch::Tensor copy_strided(torch::Tensor in, int64_t stride)",
 }
 ADD_VERSIONS = ["v0", "v1", "v2"]
-# 1 phần tử, ít hơn 1 block, không chia hết cho 4 (đuôi của float4), số nguyên tố lớn
+# 1 element, less than one block, not a multiple of 4 (float4 tail), a large prime
 TEST_SIZES = [1, 7, 1000, 4097, (1 << 20) + 3, 1_000_003]
 STRIDES = [1, 2, 4, 8, 16, 32]
 
@@ -38,7 +38,7 @@ def strided_ref(x: torch.Tensor, stride: int) -> torch.Tensor:
 
 
 def try_run(fn):
-    """Chạy fn; trả về (kết quả, thông báo lỗi)."""
+    """Run fn; return (result, error message)."""
     try:
         out = fn()
         torch.cuda.synchronize()
@@ -51,18 +51,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--versions", nargs="*", default=ADD_VERSIONS + ["strided"],
                     choices=ADD_VERSIONS + ["strided"])
-    ap.add_argument("-n", type=int, default=1 << 26, help="số phần tử khi benchmark (mặc định 2^26)")
+    ap.add_argument("-n", type=int, default=1 << 26, help="number of elements to benchmark (default 2^26)")
     ap.add_argument("--no-save", action="store_true")
-    ap.add_argument("--src", type=Path, help="file .cu khác kernel.cu (bài viết lại); chỉ khai báo các "
-                    "phiên bản chọn bằng -v, không ghi results.csv")
+    ap.add_argument("--src", type=Path, help="a .cu file other than kernel.cu (a rewrite); only the "
+                    "versions selected with -v are declared, results.csv is not written")
     args = ap.parse_args()
 
     if args.src:
-        # File viết lại chỉ chứa một phần (ví dụ vec_add_v2) nên chỉ khai báo đúng các hàm được chọn.
+        # A rewrite file holds only part of the kernels (e.g. vec_add_v2), so declare only the selected functions.
         args.no_save = True
         name = "p01_" + re.sub(r"\W", "_", args.src.stem)
         mod = load_cuda(name, args.src, [DECLS[v] for v in args.versions])
-        print(f"Chấm bài viết lại: {args.src} (không ghi results.csv)")
+        print(f"Testing rewrite: {args.src} (results.csv not written)")
     else:
         mod = load_cuda("p01_vector_add", HERE / "kernel.cu", list(DECLS.values()))
     peak = gpu_peak()
@@ -71,10 +71,10 @@ def main():
     shape = f"n={n}"
     csv_path = HERE / "results.csv"
 
-    print(f"GPU: {gpu_name()} | peak lý thuyết {peak.bw_gbps:.0f} GB/s | "
-          f"copy đo được (cudaMemcpy) {copy_bw:.1f} GB/s")
-    print(f"Benchmark n = {n} FP32 ({n * 4 / 2**20:.0f} MiB mỗi tensor), 10 warm-up + 100 lần đo, trung vị\n")
-    print(f"{'version':<12}{'đúng?':<8}{'time (ms)':>10}{'GB/s':>9}{'% peak':>9}{'% copy':>9}")
+    print(f"GPU: {gpu_name()} | theoretical peak {peak.bw_gbps:.0f} GB/s | "
+          f"measured copy (cudaMemcpy) {copy_bw:.1f} GB/s")
+    print(f"Benchmark n = {n} FP32 ({n * 4 / 2**20:.0f} MiB per tensor), 10 warm-up + 100 timed runs, median\n")
+    print(f"{'version':<12}{'ok?':<8}{'time (ms)':>10}{'GB/s':>9}{'% peak':>9}{'% copy':>9}")
 
     def row(version, ms, nbytes, save=True):
         bw = gbps(nbytes, ms)
@@ -83,7 +83,7 @@ def main():
         if save and not args.no_save:
             append_result(csv_path, version, shape, ms, bw, pct)
 
-    # ---------------- vector add: đọc a, b, ghi c => 12 byte mỗi phần tử
+    # ---------------- vector add: read a, b, write c => 12 bytes per element
     add_bytes = 3 * 4 * n
     a = torch.randn(n, device="cuda")
     b = torch.randn(n, device="cuda")
@@ -101,7 +101,7 @@ def main():
                 break
             ok, max_err = check(out, x + y)
             if not ok:
-                err = f"SAI ở n={size}, max |err| = {max_err:.3g}"
+                err = f"WRONG at n={size}, max |err| = {max_err:.3g}"
                 break
         if err:
             print(f"{v:<12}{'--':<8}  {err}")
@@ -109,7 +109,7 @@ def main():
         row(v, bench(lambda: fn(a, b)), add_bytes)
     del a, b
 
-    # ---------------- copy theo bước nhảy: đọc in, ghi out => 8 byte mỗi phần tử
+    # ---------------- strided copy: read in, write out => 8 bytes per element
     if "strided" in args.versions:
         print()
         x = torch.randn(n, device="cuda")
@@ -117,7 +117,7 @@ def main():
             t = torch.randn(1 << 20, device="cuda")
             out, err = try_run(lambda: mod.copy_strided(t, s))
             if not err and not check(out, strided_ref(t, s))[0]:
-                err = "SAI"
+                err = "WRONG"
             if err:
                 print(f"{'stride=' + str(s):<12}{'--':<8}  {err}")
                 break

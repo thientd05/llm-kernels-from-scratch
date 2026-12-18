@@ -1,8 +1,8 @@
-"""Roofline: cho số FLOP và số byte của một op, tính arithmetic intensity, op bị giới hạn bởi gì,
-và thời gian tối thiểu trên GPU hiện tại.
+"""Roofline: given the FLOPs and bytes of an op, compute its arithmetic intensity, what bounds it,
+and its minimum run time on the current GPU.
 
     python common/roofline.py --flops 6.7e7 --bytes 8.05e8           # FP32
-    python common/roofline.py --flops 2.7e11 --bytes 1e8 --fp16-tc   # dùng peak tensor core
+    python common/roofline.py --flops 2.7e11 --bytes 1e8 --fp16-tc   # use the tensor-core peak
 """
 import argparse
 
@@ -13,7 +13,7 @@ def roofline(flops: float, nbytes: float, peak: Peak | None = None, fp16_tc: boo
     peak = peak or gpu_peak()
     compute = peak.fp16_tc_tflops if fp16_tc else peak.fp32_tflops
     ai = flops / nbytes                        # FLOP / byte
-    ridge = compute * 1e12 / (peak.bw_gbps * 1e9)  # AI tại "khuỷu" roofline
+    ridge = compute * 1e12 / (peak.bw_gbps * 1e9)  # AI at the roofline "ridge"
     t_mem = nbytes / (peak.bw_gbps * 1e9) * 1e3    # ms
     t_comp = flops / (compute * 1e12) * 1e3        # ms
     return dict(ai=ai, ridge=ridge, bound="memory" if ai < ridge else "compute",
