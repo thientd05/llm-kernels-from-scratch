@@ -1,3 +1,3 @@
-# P01 — Vector add / copy
+# P01: Vector add / copy
 
-_Chưa bắt đầu._
+Code and measurements: done (`kernel.cu`, `results.csv`). Write-up: in progress.
