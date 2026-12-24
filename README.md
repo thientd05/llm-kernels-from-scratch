@@ -28,7 +28,7 @@ Each part's documentation (`pXX-<op>/README.md`) covers:
 
 | Part | Op | Class | Status | Best version | % peak | GPU |
 |---|---|---|---|---|---|---|
-| [P01](p01-vector-add/) | Vector add / copy | memory-bound | code + measurements done, write-up in progress | v0: 177.3 GB/s (PyTorch: 176.8) | 92.3 | GTX 1650 |
+| [P01](p01-vector-add/) | Vector add / copy | memory-bound | done | v0: 177.3 GB/s (PyTorch: 176.9) | 92.3 | GTX 1650 |
 | [P02](p02-reduction/) | Reduction | memory-bound | not started | — | — | — |
 | [P03](p03-softmax/) | Row-wise softmax | memory-bound | not started | — | — | — |
 | [P04](p04-rmsnorm/) | RMSNorm + residual | memory-bound | not started | — | — | — |
@@ -72,10 +72,11 @@ python p01-vector-add/run.py --no-save    # do not write results.csv
 
 ## How I learn
 
-I learn with Claude Code acting as a tutor: it gives hints, reviews my code and asks questions, while I write the kernels myself. Any version I could not write on my own and had to look at the solution for is scheduled to be rewritten from memory, without looking at the original code, before moving on to the next part.
+I learn with Claude Code acting as a tutor: it gives hints, reviews my code and asks questions, while I write the kernels myself. At the end of each part comes an oral review: short questions on every version, and every kernel is deleted and rewritten from memory, without looking at the original code, before moving on to the next part.
 
 ## Changelog
 
+- 2026-12-24: P01 done: write-up, strided-copy chart and a byte-counting model that predicts it within ~2%; every kernel rewritten from memory.
 - 2026-12-10: P01 strided copy (stride 1 → 32): losing coalescing makes the copy up to 7× slower.
 - 2026-12-08: P01 v1 (grid-stride), v2 (`float4`), comparison with PyTorch.
 - 2026-12-02: P01 v0: 177.3 GB/s, 92.3 % of peak.

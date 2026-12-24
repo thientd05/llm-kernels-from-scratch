@@ -60,7 +60,9 @@ torch::Tensor vec_add_v1(torch::Tensor a, torch::Tensor b) {
                            a.get_device());
 
     int threads = 256;
-    int blocks = num_sms * (max_threads_per_sm / threads) * 32;
+    int block_needed = (n + threads -1) / threads;
+    int k = 32;
+    int blocks = std::min(num_sms * max_threads_per_sm / threads * k, block_needed);
 
     check_launch_config(blocks, threads, "vec_add_v1");
     vec_add_v1_kernel<<<blocks, threads>>>(a.data_ptr<float>(), b.data_ptr<float>(),
@@ -72,32 +74,27 @@ torch::Tensor vec_add_v1(torch::Tensor a, torch::Tensor b) {
 // ============================================================ v2: float4 (128-bit loads/stores)
 __global__ void vec_add_v2_kernel(const float* __restrict__ a, const float* __restrict__ b,
                                   float* __restrict__ c, int n) {
+    int n4 = n / 4;
     int id = blockIdx.x * blockDim.x + threadIdx.x;
     int stride = gridDim.x * blockDim.x;
-    int n4 = n / 4;  // number of complete float4 chunks
-
-    // View the same memory as a float4 array: a4[i] = a[4i .. 4i+3]
     const float4* __restrict__ a4 = reinterpret_cast<const float4*>(a);
     const float4* __restrict__ b4 = reinterpret_cast<const float4*>(b);
     float4* __restrict__ c4 = reinterpret_cast<float4*>(c);
-
-    // Body: grid-stride like v1, but each iteration handles 4 elements with one 128-bit load/store
-    for (int i = id; i < n4; i += stride) {
-        float4 va = a4[i];
-        float4 vb = b4[i];
-        float4 vc;
-        vc.x = va.x + vb.x;
-        vc.y = va.y + vb.y;
-        vc.z = va.z + vb.z;
-        vc.w = va.w + vb.w;
-        c4[i] = vc;
+    for(int i = id; i < n4; i += stride) {
+        const float4 av = a4[i];
+        const float4 bv = b4[i];
+        float4 cv;
+        cv.x = av.x + bv.x;
+        cv.y = av.y + bv.y;
+        cv.z = av.z + bv.z;
+        cv.w = av.w + bv.w;
+        c4[i] = cv;
     }
-
-    // Tail: the 0..3 leftover elements when n is not a multiple of 4, handled by the first threads with scalar floats
+    // Tail: the 0..3 leftover elements when n is not a multiple of 4
     int tail = n - n4 * 4;
     if (id < tail) {
-        int j = n4 * 4 + id;
-        c[j] = a[j] + b[j];
+        int i = n4 * 4 + id;
+        c[i] = a[i] + b[i];
     }
 }
 
@@ -114,19 +111,16 @@ torch::Tensor vec_add_v2(torch::Tensor a, torch::Tensor b) {
     cudaDeviceGetAttribute(&max_threads_per_sm, cudaDevAttrMaxThreadsPerMultiProcessor,
                            a.get_device());
 
-    // 128-bit accesses need 16-byte-aligned addresses. Freshly allocated torch tensors always are,
-    // but views/slices (e.g. a[1:]) may not be, so reject them instead of letting the kernel fault.
     TORCH_CHECK(reinterpret_cast<uintptr_t>(a.data_ptr()) % 16 == 0 &&
                 reinterpret_cast<uintptr_t>(b.data_ptr()) % 16 == 0 &&
                 reinterpret_cast<uintptr_t>(c.data_ptr()) % 16 == 0,
                 "vec_add_v2: a, b, c must be 16-byte aligned");
 
-    int threads = 256;
-    // Same grid formula as v1 (K = 32), so float4 is the only change.
-    // No more blocks than float4 chunks are needed (small n); at least 1 block for the tail.
     int n4 = n / 4;
-    int blocks_needed = std::max(1, (n4 + threads - 1) / threads);
-    int blocks = std::min(num_sms * (max_threads_per_sm / threads) * 32, blocks_needed);
+    int threads = 256;
+    int block_needed = std::max(1, (n4 + threads - 1) / threads);
+    int k = 32;
+    int blocks = std::min(num_sms * max_threads_per_sm / threads * k, block_needed);
 
     check_launch_config(blocks, threads, "vec_add_v2");
     vec_add_v2_kernel<<<blocks, threads>>>(a.data_ptr<float>(), b.data_ptr<float>(),
@@ -136,16 +130,13 @@ torch::Tensor vec_add_v2(torch::Tensor a, torch::Tensor b) {
 }
 
 // ============================================================ strided copy (loses coalescing)
-// out[i] = in[src(i)], with m = n / stride and src(i) = (i % m) * stride + i / m.
-// stride = 1 is a plain copy; for larger strides the 32 consecutive threads of a warp read 32 addresses
-// stride * 4 bytes apart. Every element is still read exactly once (src is a permutation).
 __global__ void copy_strided_kernel(const float* __restrict__ in, float* __restrict__ out,
                                     int n, int stride) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < n) {
-        int m = n / stride;                  // elements per column when `in` is laid out as m rows x stride columns
-        int src = (i % m) * stride + i / m;  // thread i reads row (i % m), column (i / m)
-        out[i] = in[src];                    // writes are contiguous (coalesced), reads are stride elements apart
+    int id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id < n) {
+        int rows = n / stride;
+        int src = (id % rows) * stride + (id / rows);
+        out[id] = in[src];
     }
 }
 
@@ -156,10 +147,8 @@ torch::Tensor copy_strided(torch::Tensor in, int64_t stride) {
     int n = in.numel();
     if (n == 0) return out;
 
-    // Same configuration as v0 (one element per thread), so only the stride changes between runs.
-    int threads = 256;
+    int threads =  256;
     int blocks = (n + threads - 1) / threads;
-
     check_launch_config(blocks, threads, "copy_strided");
     copy_strided_kernel<<<blocks, threads>>>(in.data_ptr<float>(), out.data_ptr<float>(), n,
                                              (int)stride);
